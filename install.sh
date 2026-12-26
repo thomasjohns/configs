@@ -61,6 +61,38 @@ link_file "$REPO_DIR/herdr/skill/SKILL.md" "$HOME/.copilot/skills/herdr/SKILL.md
 
 # --- Herdr skill refresh + agent integrations ---
 
+# `herdr integration install claude` writes its hook command with an absolute
+# home path into claude/settings.json, which is tracked here and shared between
+# machines with different usernames. Rewrite those paths to $HOME and drop the
+# duplicates this leaves, so the file is the same on every machine. Herdr only
+# recognizes its own absolute path, so this must run after every install.
+normalize_herdr_claude_hooks() {
+    local settings="$1"
+    local normalized
+
+    if ! command -v jq &>/dev/null; then
+        echo "WARNING: jq not found. Herdr hook paths in $settings are machine-specific."
+        return 0
+    fi
+
+    normalized="$(jq '
+        def portable:
+            if .command then
+                .command |= sub("\u0027/[^\u0027]*/\\.claude/hooks/herdr-agent-state\\.sh\u0027";
+                    "\"$HOME/.claude/hooks/herdr-agent-state.sh\"")
+            else . end;
+        def dedupe:
+            reduce .[] as $entry ([]; if index([$entry]) then . else . + [$entry] end);
+        if .hooks then
+            .hooks |= map_values(map(.hooks |= map(portable)) | dedupe)
+        else . end
+    ' "$settings")" || {
+        echo "WARNING: could not parse $settings. Left herdr hook paths unchanged."
+        return 0
+    }
+    printf '%s\n' "$normalized" > "$settings"
+}
+
 if command -v herdr &>/dev/null; then
     echo ""
     echo "Refreshing herdr/skill/SKILL.md from the installed herdr binary..."
@@ -73,6 +105,7 @@ if command -v herdr &>/dev/null; then
     for agent in claude codex pi copilot; do
         herdr integration install "$agent"
     done
+    normalize_herdr_claude_hooks "$REPO_DIR/claude/settings.json"
 else
     echo ""
     echo "WARNING: herdr not found. Skipping skill refresh and agent integrations."
